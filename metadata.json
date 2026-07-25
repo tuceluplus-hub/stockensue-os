@@ -1,0 +1,10 @@
+{
+  "name": "stockENSUEÑOS",
+  "description": "Sistema de gestión de inventario, consulta rápida de precios, stock y escáner de código de barras para la tienda Ensueños.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
