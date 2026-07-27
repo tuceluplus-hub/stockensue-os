@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Product, StockLog, ViewMode, CategoryItem, AppUser } from './types';
+import { Product, StockLog, ViewMode, CategoryItem, AppUser, SaleRecord } from './types';
 import { INITIAL_PRODUCTS } from './data/initialProducts';
 import { INITIAL_CATEGORIES } from './data/initialCategories';
 import { INITIAL_USERS } from './data/initialUsers';
@@ -13,12 +13,16 @@ import { ExportImportModal } from './components/ExportImportModal';
 import { CategoryManagerView } from './components/CategoryManagerView';
 import { LoginModal } from './components/LoginModal';
 import { UserManagerView } from './components/UserManagerView';
+import { SyncModal } from './components/SyncModal';
+import { PosSalesView } from './components/PosSalesView';
+import { DailySalesReportsView } from './components/DailySalesReportsView';
 
 const STORAGE_KEY_PRODUCTS = 'stockENSUEÑOS_products_v1';
 const STORAGE_KEY_LOGS = 'stockENSUEÑOS_logs_v1';
 const STORAGE_KEY_CATEGORIES = 'stockENSUEÑOS_categories_v1';
 const STORAGE_KEY_USERS = 'stockENSUEÑOS_users_v1';
 const STORAGE_KEY_CURRENT_USER = 'stockENSUEÑOS_current_user_v1';
+const STORAGE_KEY_SALES = 'stockENSUEÑOS_sales_v1';
 
 export default function App() {
   const [users, setUsers] = useState<AppUser[]>(() => {
@@ -71,13 +75,89 @@ export default function App() {
     return [];
   });
 
-  const [currentView, setCurrentView] = useState<ViewMode>('lookup');
+  const [sales, setSales] = useState<SaleRecord[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_SALES);
+      if (saved) return JSON.parse(saved);
+    } catch (e) {
+      console.warn('Error loading sales from localStorage:', e);
+    }
+    return [];
+  });
+
+  const [currentView, setCurrentView] = useState<ViewMode>('pos');
+
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [scannerContext, setScannerContext] = useState<'lookup' | 'form'>('lookup');
   const [isProductFormOpen, setIsProductFormOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [isBackupOpen, setIsBackupOpen] = useState(false);
+  const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
   const [scannedBarcode, setScannedBarcode] = useState<string | null>(null);
+  const [lastSyncTime, setLastSyncTime] = useState<string | null>(() =>
+    new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  );
+  const [syncNotification, setSyncNotification] = useState<string | null>(null);
+
+  // Helper to broadcast changes across open vendor tabs & devices
+  const broadcastSyncData = (pList?: Product[], cList?: CategoryItem[], lList?: StockLog[]) => {
+    const currentProds = pList || products;
+    const currentCats = cList || categories;
+    const currentLogs = lList || logs;
+
+    if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
+      try {
+        const channel = new BroadcastChannel('stockENSUEÑOS_channel');
+        channel.postMessage({
+          type: 'SYNC_ALL',
+          products: currentProds,
+          categories: currentCats,
+          logs: currentLogs,
+          timestamp: Date.now(),
+        });
+        channel.close();
+      } catch (err) {
+        console.warn('BroadcastChannel sync error:', err);
+      }
+    }
+    setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+  };
+
+  // Broadcast & Multi-tab listener setup
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('BroadcastChannel' in window)) return;
+
+    const channel = new BroadcastChannel('stockENSUEÑOS_channel');
+
+    channel.onmessage = (event) => {
+      if (event.data && event.data.type === 'SYNC_ALL') {
+        if (event.data.products) setProducts(event.data.products);
+        if (event.data.categories) setCategories(event.data.categories);
+        if (event.data.logs) setLogs(event.data.logs);
+        setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+        setSyncNotification('🟢 ¡Inventario actualizado en tiempo real!');
+        setTimeout(() => setSyncNotification(null), 3500);
+      }
+    };
+
+    const handleStorageChange = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEY_PRODUCTS && e.newValue) {
+        try {
+          setProducts(JSON.parse(e.newValue));
+          setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+          setSyncNotification('🟢 Sincronizado desde otro navegador');
+          setTimeout(() => setSyncNotification(null), 3500);
+        } catch (err) {}
+      }
+    };
+
+    window.addEventListener('storage', handleStorageChange);
+
+    return () => {
+      channel.close();
+      window.removeEventListener('storage', handleStorageChange);
+    };
+  }, []);
 
   // Sync to localStorage
   useEffect(() => {
@@ -97,12 +177,57 @@ export default function App() {
   }, [users]);
 
   useEffect(() => {
+    localStorage.setItem(STORAGE_KEY_SALES, JSON.stringify(sales));
+  }, [sales]);
+
+  useEffect(() => {
     if (currentUser) {
       localStorage.setItem(STORAGE_KEY_CURRENT_USER, JSON.stringify(currentUser));
     } else {
       localStorage.removeItem(STORAGE_KEY_CURRENT_USER);
     }
   }, [currentUser]);
+
+  // Confirm Sale Handler (deducts stock, records stock logs, records sale)
+  const handleConfirmSale = (newSale: SaleRecord) => {
+    // 1. Deduct stock for each item in product list
+    const updatedProducts = products.map((p) => {
+      const soldItem = newSale.items.find((item) => item.productId === p.id);
+      if (soldItem) {
+        const newStockVal = Math.max(0, p.stock - soldItem.quantity);
+        return {
+          ...p,
+          stock: newStockVal,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+      return p;
+    });
+
+    // 2. Generate stock logs
+    const newLogs: StockLog[] = newSale.items.map((item) => {
+      const origProd = products.find((p) => p.id === item.productId);
+      const prev = origProd ? origProd.stock : item.quantity;
+      return {
+        id: `log-${Date.now()}-${item.productId}`,
+        productId: item.productId,
+        productName: item.name,
+        type: 'venta',
+        amount: -item.quantity,
+        previousStock: prev,
+        newStock: Math.max(0, prev - item.quantity),
+        note: `Venta POS registrada por ${newSale.sellerName} (${newSale.id})`,
+        timestamp: newSale.timestamp,
+      };
+    });
+
+    setProducts(updatedProducts);
+    setLogs((prev) => [...newLogs, ...prev]);
+    setSales((prev) => [newSale, ...prev]);
+
+    // Broadcast sync across tabs
+    broadcastSyncData(updatedProducts, undefined, [...newLogs, ...logs]);
+  };
 
   // User Management Handlers
   const handleAddUser = (userData: Omit<AppUser, 'id' | 'createdAt'>) => {
@@ -129,11 +254,13 @@ export default function App() {
 
   const handleLogin = (user: AppUser) => {
     setCurrentUser(user);
-    // If personal user, default view to lookup
     if (user.role === 'personal') {
-      setCurrentView('lookup');
+      setCurrentView('pos');
+    } else {
+      setCurrentView('pos');
     }
   };
+
 
   const handleLogout = () => {
     setCurrentUser(null);
@@ -247,8 +374,8 @@ export default function App() {
     type: 'ingreso' | 'venta' | 'ajuste',
     amount: number
   ) => {
-    setProducts((prevProducts) =>
-      prevProducts.map((p) => {
+    setProducts((prevProducts) => {
+      const updatedList = prevProducts.map((p) => {
         if (p.id === productId) {
           const previousStock = p.stock;
           const updatedProduct = {
@@ -273,25 +400,29 @@ export default function App() {
           return updatedProduct;
         }
         return p;
-      })
-    );
+      });
+
+      broadcastSyncData(updatedList);
+      return updatedList;
+    });
   };
 
   // Create or Update Product
   const handleSaveProduct = (formData: Partial<Product>) => {
+    let nextProducts: Product[] = [];
+
     if (editingProduct && editingProduct.id) {
       // Edit mode
-      setProducts((prev) =>
-        prev.map((p) =>
-          p.id === editingProduct.id
-            ? ({
-                ...p,
-                ...formData,
-                updatedAt: new Date().toISOString(),
-              } as Product)
-            : p
-        )
+      nextProducts = products.map((p) =>
+        p.id === editingProduct.id
+          ? ({
+              ...p,
+              ...formData,
+              updatedAt: new Date().toISOString(),
+            } as Product)
+          : p
       );
+      setProducts(nextProducts);
     } else {
       // Create new mode
       const defaultCategoryName = categories[0]?.name || 'JUGUETES';
@@ -310,7 +441,8 @@ export default function App() {
         updatedAt: new Date().toISOString(),
       };
 
-      setProducts((prev) => [newProd, ...prev]);
+      nextProducts = [newProd, ...products];
+      setProducts(nextProducts);
 
       // Record log for new product creation
       if (newProd.stock > 0) {
@@ -328,18 +460,29 @@ export default function App() {
       }
     }
 
+    // Broadcast updated inventory to all other sellers
+    broadcastSyncData(nextProducts);
+
+    setSyncNotification(
+      editingProduct ? '🟢 Producto actualizado y sincronizado' : '🟢 Producto registrado y disponible para vendedores'
+    );
+    setTimeout(() => setSyncNotification(null), 3500);
+
     setEditingProduct(null);
     setIsProductFormOpen(false);
   };
 
   // Delete product
   const handleDeleteProduct = (productId: string) => {
-    setProducts((prev) => prev.filter((p) => p.id !== productId));
+    const updated = products.filter((p) => p.id !== productId);
+    setProducts(updated);
+    broadcastSyncData(updated);
   };
 
   // Backup handlers
   const handleImportProducts = (newProducts: Product[]) => {
     setProducts(newProducts);
+    broadcastSyncData(newProducts);
   };
 
   const handleResetToDefaults = () => {
@@ -378,6 +521,14 @@ export default function App() {
         onLogin={handleLogin}
       />
 
+      {/* Sync Notification Floating Toast */}
+      {syncNotification && (
+        <div className="fixed bottom-5 right-5 z-[120] bg-emerald-900/90 border border-emerald-500/50 text-emerald-100 px-4 py-3 rounded-2xl shadow-2xl backdrop-blur-md text-xs font-semibold flex items-center gap-2.5 animate-in slide-in-from-bottom-3 duration-200">
+          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+          <span>{syncNotification}</span>
+        </div>
+      )}
+
       {/* Header */}
       <Header
         currentView={currentView}
@@ -394,12 +545,34 @@ export default function App() {
           setIsScannerOpen(true);
         }}
         onOpenBackup={() => setIsBackupOpen(true)}
+        onOpenSyncModal={() => setIsSyncModalOpen(true)}
         currentUser={currentUser}
         onLogout={handleLogout}
       />
 
       {/* Main Container */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        {currentView === 'pos' && (
+          <PosSalesView
+            products={products}
+            currentUser={currentUser}
+            onConfirmSale={handleConfirmSale}
+            onOpenBarcodeScanner={() => {
+              setScannerContext('lookup');
+              setIsScannerOpen(true);
+            }}
+            scannedBarcode={scannedBarcode}
+          />
+        )}
+
+        {currentView === 'sales' && (
+          <DailySalesReportsView
+            sales={sales}
+            currentUser={currentUser}
+            usersList={users}
+          />
+        )}
+
         {currentView === 'lookup' && (
           <QuickLookupView
             products={products}
@@ -459,13 +632,17 @@ export default function App() {
       </main>
 
       {/* Footer */}
-      <footer className="bg-slate-900 border-t border-slate-800/80 py-4 text-center text-xs text-slate-500">
-        <div className="max-w-7xl mx-auto px-4">
+      <footer className="bg-slate-950 border-t border-purple-900/30 py-5 text-center text-xs text-slate-500">
+        <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
           <p>
-            <strong className="text-slate-300">stockENSUEÑOS</strong> — Sistema de Inventario y Consulta de Precios para <span className="text-indigo-400">Ensueños</span>
+            <strong className="text-slate-300">Juguetería & Regalería ENSUEÑOS</strong> — Sistema de Ventas, Stock e Impresión de Tickets TXT
           </p>
+          <span className="text-[11px] text-pink-400/80 font-semibold">
+            Modo Oscuro Mágico Ensueños v1.5
+          </span>
         </div>
       </footer>
+
 
       {/* MODALS */}
       {/* 1. Barcode Scanner Camera Modal */}
@@ -501,6 +678,17 @@ export default function App() {
         products={products}
         onImportProducts={handleImportProducts}
         onResetToDefaults={handleResetToDefaults}
+      />
+
+      {/* 4. Multi-Vendor Live Synchronization Modal */}
+      <SyncModal
+        isOpen={isSyncModalOpen}
+        onClose={() => setIsSyncModalOpen(false)}
+        products={products}
+        categories={categories}
+        onSyncTrigger={() => broadcastSyncData()}
+        onImportSyncData={handleImportProducts}
+        lastSyncTime={lastSyncTime}
       />
     </div>
   );

@@ -42,4 +42,24 @@ export interface StockLog {
   timestamp: string;
 }
 
-export type ViewMode = 'lookup' | 'inventory' | 'add' | 'logs' | 'categories' | 'users';
+export interface SaleItem {
+  productId: string;
+  name: string;
+  barcode: string;
+  price: number;
+  quantity: number;
+  subtotal: number;
+}
+
+export interface SaleRecord {
+  id: string;
+  sellerId: string;
+  sellerName: string;
+  items: SaleItem[];
+  total: number;
+  paymentMethod: 'Efectivo' | 'Débito' | 'Crédito' | 'Transferencia' | 'MercadoPago' | 'En Cuenta';
+  accountHolder?: string;
+  timestamp: string; // ISO String
+}
+
+export type ViewMode = 'lookup' | 'inventory' | 'add' | 'logs' | 'categories' | 'users' | 'pos' | 'sales';

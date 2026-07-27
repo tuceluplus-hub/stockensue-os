@@ -49,67 +49,99 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const startCameraScanner = async () => {
     setErrorMessage(null);
     try {
-      // List cameras
-      const devices = await Html5Qrcode.getCameras();
-      if (devices && devices.length > 0) {
-        setCameras(devices);
-        
-        // Prefer rear camera on mobile
-        let chosenCam = selectedCameraId;
-        if (!chosenCam) {
-          const rearCam = devices.find(d => d.label.toLowerCase().includes('back') || d.label.toLowerCase().includes('rear') || d.label.toLowerCase().includes('trasera'));
-          chosenCam = rearCam ? rearCam.id : devices[0].id;
-          setSelectedCameraId(chosenCam);
-        }
-
-        if (html5QrcodeRef.current) {
-          await stopScanner();
-        }
-
-        const html5Qrcode = new Html5Qrcode(scannerContainerId, {
-          formatsToSupport: [
-            Html5QrcodeSupportedFormats.EAN_13,
-            Html5QrcodeSupportedFormats.EAN_8,
-            Html5QrcodeSupportedFormats.CODE_128,
-            Html5QrcodeSupportedFormats.CODE_39,
-            Html5QrcodeSupportedFormats.UPC_A,
-            Html5QrcodeSupportedFormats.UPC_E,
-            Html5QrcodeSupportedFormats.QR_CODE,
-          ],
-          verbose: false,
-        });
-
-        html5QrcodeRef.current = html5Qrcode;
-
-        await html5Qrcode.start(
-          chosenCam,
-          {
-            fps: 15,
-            qrbox: { width: 260, height: 160 },
-            aspectRatio: 1.5,
-          },
-          (decodedText) => {
-            if (soundEnabled) playScanBeep();
-            stopScanner();
-            onScanSuccess(decodedText.trim());
-          },
-          () => {
-            // ignore frame parse errors
-          }
-        );
-        setIsScanning(true);
-      } else {
-        setErrorMessage('No se detectó ninguna cámara en este dispositivo.');
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setErrorMessage('Tu navegador no soporta acceso a la cámara. Puedes ingresar el código manualmente o subir una foto.');
+        setIsScanning(false);
+        return;
       }
+
+      // 1. Explicitly request camera permission first to trigger browser prompt on mobile & iOS
+      let tempStream: MediaStream | null = null;
+      try {
+        tempStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } }
+        });
+        // Immediately release stream so Html5Qrcode can bind the camera track
+        tempStream.getTracks().forEach(track => track.stop());
+      } catch (permErr) {
+        console.warn('Initial camera permission request warning:', permErr);
+      }
+
+      // 2. Retrieve available camera devices if possible
+      let devices: { id: string; label: string }[] = [];
+      try {
+        devices = await Html5Qrcode.getCameras();
+        if (devices && devices.length > 0) {
+          setCameras(devices);
+        }
+      } catch (camErr) {
+        console.warn('getCameras error:', camErr);
+      }
+
+      if (html5QrcodeRef.current) {
+        await stopScanner();
+      }
+
+      const html5Qrcode = new Html5Qrcode(scannerContainerId, {
+        formatsToSupport: [
+          Html5QrcodeSupportedFormats.EAN_13,
+          Html5QrcodeSupportedFormats.EAN_8,
+          Html5QrcodeSupportedFormats.CODE_128,
+          Html5QrcodeSupportedFormats.CODE_39,
+          Html5QrcodeSupportedFormats.UPC_A,
+          Html5QrcodeSupportedFormats.UPC_E,
+          Html5QrcodeSupportedFormats.QR_CODE,
+        ],
+        verbose: false,
+      });
+
+      html5QrcodeRef.current = html5Qrcode;
+
+      // 3. Select camera target: specific ID, rear camera, or default facingMode
+      let cameraConfig: string | { facingMode: string } = { facingMode: 'environment' };
+
+      if (selectedCameraId) {
+        cameraConfig = selectedCameraId;
+      } else if (devices && devices.length > 0) {
+        const rearCam = devices.find(d =>
+          d.label.toLowerCase().includes('back') ||
+          d.label.toLowerCase().includes('rear') ||
+          d.label.toLowerCase().includes('trasera') ||
+          d.label.toLowerCase().includes('posterior')
+        );
+        const chosenId = rearCam ? rearCam.id : devices[0].id;
+        setSelectedCameraId(chosenId);
+        cameraConfig = chosenId;
+      }
+
+      await html5Qrcode.start(
+        cameraConfig,
+        {
+          fps: 15,
+          qrbox: { width: 260, height: 160 },
+          aspectRatio: 1.5,
+        },
+        (decodedText) => {
+          if (soundEnabled) playScanBeep();
+          stopScanner();
+          onScanSuccess(decodedText.trim());
+        },
+        () => {
+          // ignore frame parse errors
+        }
+      );
+      setIsScanning(true);
     } catch (err: unknown) {
-      console.warn('Camera error:', err);
+      console.warn('Camera start error:', err);
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('NotAllowedError') || msg.includes('Permission')) {
-        setErrorMessage('Permiso de cámara denegado. Otorga permiso a la cámara en el navegador.');
-      } else if (msg.includes('NotFoundError')) {
+      if (msg.includes('NotAllowedError') || msg.includes('Permission') || msg.includes('denied')) {
+        setErrorMessage('Permiso de cámara denegado. Revisa que el navegador tenga permiso para acceder a la cámara.');
+      } else if (msg.includes('NotFoundError') || msg.includes('DevicesNotFoundError')) {
         setErrorMessage('No se encontró ninguna cámara disponible.');
+      } else if (msg.includes('NotReadableError') || msg.includes('TrackStartError')) {
+        setErrorMessage('La cámara está en uso por otra app. Ciérrala y vuelve a intentar.');
       } else {
-        setErrorMessage('No se pudo acceder a la cámara. Puedes ingresar el código manualmente.');
+        setErrorMessage('No se pudo acceder a la cámara. Intenta el botón reintentar o usa la entrada manual / subir foto.');
       }
       setIsScanning(false);
     }
@@ -156,7 +188,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4 animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4 animate-in fade-in duration-200">
       <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-900/90">
@@ -270,12 +302,21 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                   <div className="absolute inset-0 bg-slate-950/95 p-6 flex flex-col items-center justify-center text-center space-y-3">
                     <AlertCircle className="w-10 h-10 text-amber-400" />
                     <p className="text-xs text-amber-200 max-w-xs">{errorMessage}</p>
-                    <button
-                      onClick={() => setActiveTab('manual')}
-                      className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-xs font-medium transition-colors"
-                    >
-                      Usar Entrada Manual
-                    </button>
+                    <div className="flex items-center gap-2 pt-1">
+                      <button
+                        onClick={startCameraScanner}
+                        className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        Reintentar Cámara
+                      </button>
+                      <button
+                        onClick={() => setActiveTab('manual')}
+                        className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-medium transition-colors"
+                      >
+                        Ingresar Manual
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>

@@ -1,7 +1,19 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Product, CategoryItem } from '../types';
-import { X, Camera, RefreshCw, Save, Sparkles, Image as ImageIcon, Tag } from 'lucide-react';
-import { generateRandomBarcode } from '../utils/formatters';
+import {
+  X,
+  Camera,
+  RefreshCw,
+  Save,
+  Image as ImageIcon,
+  Tag,
+  Upload,
+  Trash2,
+  Link as LinkIcon,
+  Check,
+  AlertCircle
+} from 'lucide-react';
+import { generateRandomBarcode, formatPriceInput, parsePriceInput } from '../utils/formatters';
 
 interface ProductFormModalProps {
   isOpen: boolean;
@@ -36,9 +48,19 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     imageUrl: '',
   });
 
+  const [priceInputStr, setPriceInputStr] = useState('');
+  const [isDragging, setIsDragging] = useState(false);
+  const [showUrlInput, setShowUrlInput] = useState(false);
+  const [urlInputTemp, setUrlInputTemp] = useState('');
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+
   useEffect(() => {
     if (initialProduct) {
       setFormData(initialProduct);
+      setPriceInputStr(initialProduct.price ? formatPriceInput(initialProduct.price) : '');
+      setUrlInputTemp(initialProduct.imageUrl || '');
     } else {
       const firstCat = categoriesList[0]?.name || 'JUGUETES';
       const firstSub = categoriesList[0]?.subcategories[0] || '';
@@ -53,6 +75,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         subcategory: firstSub,
         imageUrl: '',
       });
+      setPriceInputStr('');
+      setUrlInputTemp('');
     }
   }, [initialProduct, isOpen, categoriesList]);
 
@@ -75,6 +99,101 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     }));
   };
 
+  const handleGenerateBarcode = () => {
+    setFormData((prev) => ({ ...prev, barcode: generateRandomBarcode() }));
+  };
+
+  // Process File and convert to Base64 (Compressed canvas)
+  const processImageFile = (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      alert('Por favor selecciona un archivo de imagen válido (JPG, PNG, WEBP).');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const rawDataUrl = e.target?.result as string;
+      if (!rawDataUrl) return;
+
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 800;
+        let width = img.width;
+        let height = img.height;
+
+        if (width > maxDim || height > maxDim) {
+          if (width > height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, width, height);
+          const compressed = canvas.toDataURL('image/jpeg', 0.82);
+          setFormData((prev) => ({ ...prev, imageUrl: compressed }));
+        } else {
+          setFormData((prev) => ({ ...prev, imageUrl: rawDataUrl }));
+        }
+      };
+
+      img.onerror = () => {
+        setFormData((prev) => ({ ...prev, imageUrl: rawDataUrl }));
+      };
+
+      img.src = rawDataUrl;
+    };
+
+    reader.readAsDataURL(file);
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      processImageFile(file);
+    }
+    // reset input
+    e.target.value = '';
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragging(true);
+  };
+
+  const handleDragLeave = () => {
+    setIsDragging(false);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      processImageFile(file);
+    }
+  };
+
+  const handleRemoveImage = () => {
+    setFormData((prev) => ({ ...prev, imageUrl: '' }));
+    setUrlInputTemp('');
+  };
+
+  const handleApplyUrl = () => {
+    if (urlInputTemp.trim()) {
+      setFormData((prev) => ({ ...prev, imageUrl: urlInputTemp.trim() }));
+      setShowUrlInput(false);
+    }
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.name?.trim() || !formData.barcode?.trim()) {
@@ -83,10 +202,6 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     }
     onSaveProduct(formData);
     onClose();
-  };
-
-  const handleGenerateBarcode = () => {
-    setFormData((prev) => ({ ...prev, barcode: generateRandomBarcode() }));
   };
 
   if (!isOpen) return null;
@@ -203,14 +318,21 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1">Precio ($ ARS)</label>
-              <input
-                type="number"
-                min="0"
-                step="100"
-                value={formData.price ?? 0}
-                onChange={(e) => setFormData({ ...formData, price: Number(e.target.value) })}
-                className="w-full bg-slate-950 border border-slate-800 text-white rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-bold text-emerald-400 focus:ring-2 focus:ring-indigo-500 outline-none"
-              />
+              <div className="relative">
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 font-bold text-xs">$</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={priceInputStr}
+                  onChange={(e) => {
+                    const formatted = formatPriceInput(e.target.value);
+                    setPriceInputStr(formatted);
+                    setFormData({ ...formData, price: parsePriceInput(formatted) });
+                  }}
+                  placeholder="0"
+                  className="w-full bg-slate-950 border border-slate-800 text-emerald-400 font-bold rounded-xl pl-7 pr-3.5 py-2.5 text-xs sm:text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                />
+              </div>
             </div>
 
             <div>
@@ -248,24 +370,172 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             />
           </div>
 
-          {/* Image URL */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1">URL de la Imagen (Opcional)</label>
-            <input
-              type="url"
-              value={formData.imageUrl || ''}
-              onChange={(e) => setFormData({ ...formData, imageUrl: e.target.value })}
-              placeholder="https://..."
-              className="w-full bg-slate-950 border border-slate-800 text-white rounded-xl px-3.5 py-2.5 text-xs focus:ring-2 focus:ring-indigo-500 outline-none"
-            />
-          </div>
+          {/* Hidden File Inputs for Photo Upload & Camera Capture */}
+          <input
+            type="file"
+            ref={fileInputRef}
+            accept="image/*"
+            onChange={handleFileChange}
+            className="hidden"
+          />
+          <input
+            type="file"
+            ref={cameraInputRef}
+            accept="image/*"
+            capture="environment"
+            onChange={handleFileChange}
+            className="hidden"
+          />
 
-          {/* Image Preview */}
-          {formData.imageUrl && (
-            <div className="w-24 h-24 rounded-xl bg-slate-950 border border-slate-800 overflow-hidden relative">
-              <img src={formData.imageUrl} alt="Vista previa" className="w-full h-full object-cover" />
+          {/* SECTION: Product Photo Upload / Cargar Foto del Producto */}
+          <div className="bg-slate-950/60 border border-slate-800/80 rounded-2xl p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ImageIcon className="w-4 h-4 text-indigo-400" />
+                <span className="text-xs font-bold text-slate-200">Foto del Producto</span>
+              </div>
+              {formData.imageUrl && (
+                <button
+                  type="button"
+                  onClick={handleRemoveImage}
+                  className="text-xs text-rose-400 hover:text-rose-300 flex items-center gap-1 font-medium transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Eliminar Foto</span>
+                </button>
+              )}
             </div>
-          )}
+
+            {/* If Image Exists: Show Preview */}
+            {formData.imageUrl ? (
+              <div className="flex flex-col sm:flex-row items-center gap-4 bg-slate-900 border border-slate-800 rounded-xl p-3">
+                <div className="w-28 h-28 shrink-0 rounded-lg bg-slate-950 border border-slate-800 overflow-hidden relative group flex items-center justify-center">
+                  <img
+                    src={formData.imageUrl}
+                    alt="Foto del producto"
+                    className="w-full h-full object-cover"
+                    onError={(e) => {
+                      // Fallback if image fails to load
+                      (e.target as HTMLElement).style.display = 'none';
+                    }}
+                  />
+                  <div className="absolute inset-0 bg-slate-950/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="p-1.5 bg-indigo-600 text-white rounded-lg text-xs"
+                      title="Cambiar Foto"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex-1 space-y-2 text-center sm:text-left w-full">
+                  <p className="text-xs font-semibold text-emerald-400 flex items-center justify-center sm:justify-start gap-1">
+                    <Check className="w-3.5 h-3.5" />
+                    Imagen cargada correctamente
+                  </p>
+                  <p className="text-[11px] text-slate-400 line-clamp-2">
+                    {formData.imageUrl.startsWith('data:')
+                      ? 'Imagen subida desde archivo local'
+                      : formData.imageUrl}
+                  </p>
+
+                  <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Cambiar Imagen</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => cameraInputRef.current?.click()}
+                      className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>Tomar Otra Foto</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              /* If No Image: Show Upload Dropzone & Actions */
+              <div
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
+                className={`border-2 border-dashed rounded-xl p-5 text-center transition-all ${
+                  isDragging
+                    ? 'border-indigo-500 bg-indigo-950/20'
+                    : 'border-slate-800 hover:border-slate-700 bg-slate-900/50'
+                }`}
+              >
+                <div className="w-10 h-10 rounded-full bg-slate-800/80 text-indigo-400 flex items-center justify-center mx-auto mb-2">
+                  <Upload className="w-5 h-5" />
+                </div>
+
+                <p className="text-xs font-semibold text-slate-200 mb-1">
+                  Arrastra y suelta la imagen aquí
+                </p>
+                <p className="text-[11px] text-slate-400 mb-3">
+                  Soporta formatos JPG, PNG, WEBP (se comprime automáticamente)
+                </p>
+
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-md shadow-indigo-600/20 transition-all"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Subir desde Dispositivo</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => cameraInputRef.current?.click()}
+                    className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>Tomar Foto con Cámara</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowUrlInput(!showUrlInput)}
+                    className="px-3.5 py-2 bg-slate-800/80 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors"
+                  >
+                    <LinkIcon className="w-3.5 h-3.5" />
+                    <span>Usar Enlace URL</span>
+                  </button>
+                </div>
+
+                {/* Collapsible URL Input */}
+                {showUrlInput && (
+                  <div className="mt-3.5 pt-3 border-t border-slate-800/80 flex items-center gap-2 max-w-md mx-auto">
+                    <input
+                      type="url"
+                      value={urlInputTemp}
+                      onChange={(e) => setUrlInputTemp(e.target.value)}
+                      placeholder="Pegar URL de la imagen (https://...)"
+                      className="flex-1 bg-slate-950 border border-slate-800 text-white rounded-xl px-3 py-2 text-xs focus:ring-2 focus:ring-indigo-500 outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleApplyUrl}
+                      className="px-3 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-semibold"
+                    >
+                      Aplicar
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           {/* Submit Buttons */}
           <div className="pt-4 border-t border-slate-800 flex items-center justify-end gap-3">
@@ -289,4 +559,3 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     </div>
   );
 };
-
